@@ -22,6 +22,7 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.label }})
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.macos_only != true }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -31,10 +32,6 @@ jobs:
             os: windows-latest
           - label: linux-x86_64
             os: ubuntu-latest
-          - label: macos-universal
-            os: macos-15-intel
-
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.macos_only != true || matrix.os == 'macos-15-intel' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -59,25 +56,12 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev
 
-      - name: Build release binary (Windows / Linux)
-        if: matrix.os != 'macos-15-intel'
+      - name: Build release binary
         run: cargo build --release --locked
-
-      - name: Build release binary (macOS Universal / x86_64)
-        if: matrix.os == 'macos-15-intel'
-        id: build_mac
-        run: |
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
-          if cargo build --release --locked --target aarch64-apple-darwin; then
-            echo "ARCH=universal" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::aarch64-apple-darwin build failed; packaging x86_64 only."
-            echo "ARCH=x86_64" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Package Windows archive
         if: matrix.os == 'windows-latest'
+        id: pkg_win
         shell: pwsh
         run: |
           $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
@@ -87,7 +71,6 @@ jobs:
           $out = "obs-micro-$tag-windows-x86_64.zip"
           Compress-Archive -Path $dir -DestinationPath $out -Force
           "ASSET=$out" >> $env:GITHUB_OUTPUT
-        id: pkg_win
 
       - name: Package Linux archive
         if: matrix.os == 'ubuntu-latest'
@@ -101,8 +84,34 @@ jobs:
           tar -C dist -czf "$OUT" OBS-Micro
           echo "ASSET=$OUT" >> "$GITHUB_OUTPUT"
 
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: ${{ steps.pkg_win.outputs.ASSET || steps.pkg_linux.outputs.ASSET }}
+          if-no-files-found: error
+
+  build-macos:
+    name: Build (macos-universal)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary (macOS Universal / x86_64)
+        id: build_mac
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          if cargo build --release --locked --target aarch64-apple-darwin; then
+            echo "ARCH=universal" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::aarch64-apple-darwin build failed; packaging x86_64 only."
+            echo "ARCH=x86_64" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Package macOS app bundle
-        if: matrix.os == 'macos-15-intel'
         id: pkg_mac
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
@@ -156,12 +165,13 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.label }}
-          path: ${{ steps.pkg_win.outputs.ASSET || steps.pkg_linux.outputs.ASSET || steps.pkg_mac.outputs.ASSET }}
+          name: macos-universal
+          path: ${{ steps.pkg_mac.outputs.ASSET }}
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [build, build-macos]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
