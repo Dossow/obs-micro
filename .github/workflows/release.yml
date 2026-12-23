@@ -10,6 +10,11 @@ on:
         description: "Release tag (e.g. v1.0.0)"
         required: true
         default: "v1.0.0"
+      macos_only:
+        description: "Build only macOS and upload to existing release"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,8 +31,10 @@ jobs:
             os: windows-latest
           - label: linux-x86_64
             os: ubuntu-latest
-          - label: macos-arm64
-            os: macos-latest
+          - label: macos-universal
+            os: macos-15-intel
+
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.macos_only != true || matrix.os == 'macos-15-intel' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -52,8 +59,22 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev
 
-      - name: Build release binary
+      - name: Build release binary (Windows / Linux)
+        if: matrix.os != 'macos-15-intel'
         run: cargo build --release --locked
+
+      - name: Build release binary (macOS Universal / x86_64)
+        if: matrix.os == 'macos-15-intel'
+        id: build_mac
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          if cargo build --release --locked --target aarch64-apple-darwin; then
+            echo "ARCH=universal" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::aarch64-apple-darwin build failed; packaging x86_64 only."
+            echo "ARCH=x86_64" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Package Windows archive
         if: matrix.os == 'windows-latest'
@@ -81,13 +102,21 @@ jobs:
           echo "ASSET=$OUT" >> "$GITHUB_OUTPUT"
 
       - name: Package macOS app bundle
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-15-intel'
         id: pkg_mac
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          ARCH="${{ steps.build_mac.outputs.ARCH }}"
           APP="dist/OBS Micro.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp target/release/obs-micro "$APP/Contents/MacOS/obs-micro"
+          if [ "$ARCH" = "universal" ]; then
+            lipo -create \
+              target/x86_64-apple-darwin/release/obs-micro \
+              target/aarch64-apple-darwin/release/obs-micro \
+              -output "$APP/Contents/MacOS/obs-micro"
+          else
+            cp target/x86_64-apple-darwin/release/obs-micro "$APP/Contents/MacOS/obs-micro"
+          fi
           chmod +x "$APP/Contents/MacOS/obs-micro"
           VERSION="${TAG#v}"
           cat > "$APP/Contents/Info.plist" <<EOF
@@ -119,7 +148,7 @@ jobs:
           </plist>
           EOF
           cp LICENSE README.md dist/
-          OUT="obs-micro-${TAG}-macos-arm64.zip"
+          OUT="obs-micro-${TAG}-macos-${ARCH}.zip"
           (cd dist && ditto -c -k --keepParent "OBS Micro.app" "../$OUT")
           (cd dist && zip -q "../$OUT" LICENSE README.md)
           echo "ASSET=$OUT" >> "$GITHUB_OUTPUT"
@@ -140,31 +169,30 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Generate checksums and publish GitHub Release
+      - name: Publish or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           cd artifacts
-          sha256sum obs-micro-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber obs-micro-* SHA256SUMS.txt
+            gh release upload "$TAG" --clobber obs-micro-*
           else
+            sha256sum obs-micro-* > SHA256SUMS.txt
             gh release create "$TAG" obs-micro-* SHA256SUMS.txt \
               --title "OBS Micro $TAG" \
               --notes "$(cat <<'NOTES'
           ### 🇬🇧 English
           Ultra-lightweight, **100% offline** screen recorder and clipper inspired by OBS Studio.
-          - **Windows (`windows-x86_64.zip`)**: self-contained `obs-micro.exe` with hardware H.264 (NVENC/QSV/AMF), 6-track per-app audio & exclusions, GPU D3D11 scaling, Replay Buffer with 4 soft sounds + custom `.wav`, and start with Windows.
+          - **Windows (`windows-x86_64.zip` / `release-stable.rar`)**: self-contained `obs-micro.exe` with hardware H.264 (NVENC/QSV/AMF), 6-track per-app audio & exclusions, GPU D3D11 scaling, Replay Buffer with 4 soft sounds + custom `.wav`, and start with Windows.
           - **Linux (`linux-x86_64.tar.gz`)**: GStreamer-based build (requires GStreamer runtime plugins).
-          - **macOS (`macos-arm64.zip`)**: Apple Silicon app bundle using ScreenCaptureKit & VideoToolbox.
+          - **macOS (`macos-universal.zip`)**: Universal app bundle (Apple Silicon + Intel) using ScreenCaptureKit & VideoToolbox.
 
           ### 🇪🇸 Español
           Grabador de pantalla y clipeador ultraligero, **100% offline**, inspirado en OBS Studio.
-          - **Windows (`windows-x86_64.zip`)**: `obs-micro.exe` autocontenido con H.264 por hardware (NVENC/QSV/AMF), hasta 6 pistas de audio por programa y exclusiones, escalado GPU D3D11, búfer de repetición con 4 sonidos suaves + `.wav` personalizado e inicio con Windows.
+          - **Windows (`windows-x86_64.zip` / `release-stable.rar`)**: `obs-micro.exe` autocontenido con H.264 por hardware (NVENC/QSV/AMF), hasta 6 pistas de audio por programa y exclusiones, escalado GPU D3D11, búfer de repetición con 4 sonidos suaves + `.wav` personalizado e inicio con Windows.
           - **Linux (`linux-x86_64.tar.gz`)**: compilación basada en GStreamer.
-          - **macOS (`macos-arm64.zip`)**: bundle para Apple Silicon con ScreenCaptureKit y VideoToolbox.
+          - **macOS (`macos-universal.zip`)**: bundle Universal (Apple Silicon + Intel) con ScreenCaptureKit y VideoToolbox.
           NOTES
           )"
           fi
