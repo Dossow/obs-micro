@@ -185,11 +185,11 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           cd artifacts
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber obs-micro-*
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber obs-micro-*
           else
             sha256sum obs-micro-* > SHA256SUMS.txt
-            gh release create "$TAG" obs-micro-* SHA256SUMS.txt \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" obs-micro-* SHA256SUMS.txt \
               --title "OBS Micro $TAG" \
               --notes "$(cat <<'NOTES'
           ### 🇬🇧 English
