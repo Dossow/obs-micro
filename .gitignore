@@ -1,0 +1,5 @@
+/target
+*.rar
+*.zip
+/selftest_*
+/settings.json
