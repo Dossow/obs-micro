@@ -209,7 +209,8 @@ impl Handler {
             Some(r) => ((r.x, r.y), (r.width, r.height), true),
             None => ((0, 0), (size.0 & !1, size.1 & !1), false),
         };
-        let input = if is_region { area } else { crate::config::canvas_size(rec.stretch_16_9, area) };
+        let stretch = rec.scale_mode == crate::config::ScaleMode::Stretch;
+        let input = if is_region { area } else { crate::config::canvas_size(stretch, area) };
         let output = rec.resolution.apply(input);
         let fps = crate::config::fitting_fps(self.fps, output);
         let settings = EncoderSettings {
@@ -219,9 +220,9 @@ impl Handler {
             output,
             fps,
             bitrate: rec.quality.bitrate(output.0, output.1, fps),
-            audio_tracks: rec.audio_tracks,
+            audio_tracks: rec.audio_track_names.len(),
             overlay: rec.overlay,
-            stretch_16_9: rec.stretch_16_9,
+            stretch_16_9: stretch,
             red_first: red_first(sample),
             gpu: gpu::on_gpu(sample).then(|| sample.clone()),
         };
@@ -612,7 +613,16 @@ mod tests {
     #[test]
     fn a_recording_takes_frames_on_the_gpu() {
         gst::init().unwrap();
-        let recording = |region, overlay| RecordConfig { quality: Quality::Medium, resolution: Resolution::Native, stretch_16_9: false, audio_tracks: 0, region, overlay, camera: None };
+        let recording = |region, overlay| RecordConfig {
+            quality: Quality::Medium,
+            resolution: Resolution::Native,
+            scale_mode: crate::config::ScaleMode::Fit,
+            scale_filter: crate::config::ScaleFilter::Bicubic,
+            audio_track_names: Vec::new(),
+            region,
+            overlay,
+            camera: None,
+        };
         let handler = |record| Handler::new(Arc::new(Shared::new(None)), record, 30, 5);
         // Where VA-API can record them (not in CI), in as many formats as it reads, with a region
         // and the webcam too.

@@ -259,7 +259,7 @@ impl Encoder {
             })
             .collect::<Result<Vec<_>, String>>()?;
         if !audio.is_empty() {
-            outputs.lock().unwrap().set_audio_format(Some(Audio { format: aac_caps(), tracks: audio.len() }));
+            outputs.lock().unwrap().set_audio_format(Some(Audio { format: aac_caps(), tracks: audio.len(), names: Vec::new() }));
         }
 
         let inner = Arc::new(Inner {

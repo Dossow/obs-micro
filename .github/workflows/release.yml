@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x86_64
+            os: windows-latest
+          - label: linux-x86_64
+            os: ubuntu-latest
+          - label: macos-arm64
+            os: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libgtk-3-dev \
+            libglib2.0-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Windows archive
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $dir = "dist/OBS-Micro"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item "target/release/obs-micro.exe", "LICENSE", "README.md" -Destination $dir
+          $out = "obs-micro-$tag-windows-x86_64.zip"
+          Compress-Archive -Path $dir -DestinationPath $out -Force
+          "ASSET=$out" >> $env:GITHUB_OUTPUT
+        id: pkg_win
+
+      - name: Package Linux archive
+        if: matrix.os == 'ubuntu-latest'
+        id: pkg_linux
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          strip target/release/obs-micro
+          mkdir -p dist/OBS-Micro
+          cp target/release/obs-micro LICENSE README.md dist/OBS-Micro/
+          OUT="obs-micro-${TAG}-linux-x86_64.tar.gz"
+          tar -C dist -czf "$OUT" OBS-Micro
+          echo "ASSET=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Package macOS app bundle
+        if: matrix.os == 'macos-latest'
+        id: pkg_mac
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          APP="dist/OBS Micro.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/release/obs-micro "$APP/Contents/MacOS/obs-micro"
+          chmod +x "$APP/Contents/MacOS/obs-micro"
+          VERSION="${TAG#v}"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>OBS Micro</string>
+            <key>CFBundleDisplayName</key>
+            <string>OBS Micro</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.Dossow.OBSMicro</string>
+            <key>CFBundleExecutable</key>
+            <string>obs-micro</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>NSCameraUsageDescription</key>
+            <string>OBS Micro uses the camera to overlay it on recordings.</string>
+            <key>NSMicrophoneUsageDescription</key>
+            <string>OBS Micro records the microphone when enabled.</string>
+          </dict>
+          </plist>
+          EOF
+          cp LICENSE README.md dist/
+          OUT="obs-micro-${TAG}-macos-arm64.zip"
+          (cd dist && ditto -c -k --keepParent "OBS Micro.app" "../$OUT")
+          (cd dist && zip -q "../$OUT" LICENSE README.md)
+          echo "ASSET=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: ${{ steps.pkg_win.outputs.ASSET || steps.pkg_linux.outputs.ASSET || steps.pkg_mac.outputs.ASSET }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          cd artifacts
+          sha256sum obs-micro-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber obs-micro-* SHA256SUMS.txt
+          else
+            gh release create "$TAG" obs-micro-* SHA256SUMS.txt \
+              --title "OBS Micro $TAG" \
+              --notes "$(cat <<'NOTES'
+          ### 🇬🇧 English
+          Ultra-lightweight, **100% offline** screen recorder and clipper inspired by OBS Studio.
+          - **Windows (`windows-x86_64.zip`)**: self-contained `obs-micro.exe` with hardware H.264 (NVENC/QSV/AMF), 6-track per-app audio & exclusions, GPU D3D11 scaling, Replay Buffer with 4 soft sounds + custom `.wav`, and start with Windows.
+          - **Linux (`linux-x86_64.tar.gz`)**: GStreamer-based build (requires GStreamer runtime plugins).
+          - **macOS (`macos-arm64.zip`)**: Apple Silicon app bundle using ScreenCaptureKit & VideoToolbox.
+
+          ### 🇪🇸 Español
+          Grabador de pantalla y clipeador ultraligero, **100% offline**, inspirado en OBS Studio.
+          - **Windows (`windows-x86_64.zip`)**: `obs-micro.exe` autocontenido con H.264 por hardware (NVENC/QSV/AMF), hasta 6 pistas de audio por programa y exclusiones, escalado GPU D3D11, búfer de repetición con 4 sonidos suaves + `.wav` personalizado e inicio con Windows.
+          - **Linux (`linux-x86_64.tar.gz`)**: compilación basada en GStreamer.
+          - **macOS (`macos-arm64.zip`)**: bundle para Apple Silicon con ScreenCaptureKit y VideoToolbox.
+          NOTES
+          )"
+          fi

@@ -1710,7 +1710,7 @@ impl App {
             // window keeps the name `follow_window` looks for.
             self.config.source_label = Some(display.label.clone());
         }
-        if first && app_audio_stale(self.captured_app(), self.running_app(), input_failed(&self.app_audio)) {
+        if first && !self.config.app_audio_sources.is_empty() {
             self.restart_app_audio();
         }
         if let Some(e) = error

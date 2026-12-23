@@ -150,7 +150,7 @@ impl Encoder {
         let name = if hardware { "VideoToolbox H.264 (hardware)" } else { "VideoToolbox H.264 (software)" }.to_owned();
         let audio = (0..s.audio_tracks).map(|_| Aac::new().map(Mutex::new)).collect::<Result<Vec<_>, String>>()?;
         if !audio.is_empty() {
-            outputs.lock().unwrap().set_audio_format(Some(Audio { format: Format::aac(AAC_BITRATE), tracks: audio.len() }));
+            outputs.lock().unwrap().set_audio_format(Some(Audio { format: Format::aac(AAC_BITRATE), tracks: audio.len(), names: Vec::new() }));
         }
         let inner = Arc::new(Inner {
             latest: Mutex::new(None),
